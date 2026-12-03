@@ -108,30 +108,40 @@ CDP's guide to scheduled runs is
 
 You need Docker. [compose.yml](compose.yml) starts a released image of the API with its Postgres,
 [waste-submit-stubs](https://github.com/DEFRA/waste-submit-stubs) in place of epr-common-data-api, LocalStack in place
-of the results bucket, and the suite:
+of the results bucket, and the suite. Start it with [run-local.sh](run-local.sh):
 
 ```bash
-docker compose up --build --exit-code-from development
+./run-local.sh
 ```
 
 The results are written to `./results`. Open `results/index.html`. Change what runs with the [settings](#settings), for
 example:
 
 ```bash
-SERVICE_VERSION=0.10.0 DURATION=30s docker compose up --build --exit-code-from development
-docker compose run --rm -e PROFILE=smoke development
+SERVICE_VERSION=0.13.0 DURATION=30s ./run-local.sh
+PROFILE=smoke ./run-local.sh
 ```
 
-`SERVICE_VERSION` picks the API image (default `latest`). The stack gives the service a local-only `PerformanceTests`
-client and the suite its credentials. Pull a newer `latest` with `docker compose pull service`.
+`SERVICE_VERSION` picks the API image (default `latest`), and the script pulls it each time. The stack gives the
+service a local-only `PerformanceTests` client and the suite its credentials. Stop the stack with
+`docker compose down --volumes`.
+
+The script exits with the suite's exit code: 0 if every test passed. If the service or anything else the suite needs
+doesn't start, it exits non-zero without running k6, and `docker compose logs service` shows why. Don't use
+`docker compose up --exit-code-from development`: it exits 0 when the suite never starts.
+
+The service's database starts empty. Before the service starts, the `liquibase` service applies the API's
+[changelog](https://github.com/DEFRA/waste-submit-reg-packaging-api/tree/main/changelog), which creates the tables and
+the submission periods. The changelog isn't in the API image, so it is fetched from GitHub at the commit the image was
+built from. The script reads that commit from the image's `git.hash` label and passes it as `SERVICE_GIT_HASH`.
 
 The stub is the same image that runs in `perf-test` (`STUBS_VERSION`, default `latest`). It serves synthetic approved
 submissions sized from production counts for 2024 to 2027, about 32,000 rows and 11 MB a year, and the suite reads its
 submitters from the stub. Add upstream latency with its presets:
 
 ```bash
-COMMON_DATA_API_LATENCY_MS=7443 COMMON_DATA_API_LATENCY_JITTER_MS=6754 docker compose up --build --exit-code-from development
-P95_MS=2000 docker compose up --build --exit-code-from development
+COMMON_DATA_API_LATENCY_MS=7443 COMMON_DATA_API_LATENCY_JITTER_MS=6754 ./run-local.sh
+P95_MS=2000 ./run-local.sh
 ```
 
 The first is Typical latency, against the default 20 s p95. The second has no latency, against 2 s. If the service
@@ -156,9 +166,9 @@ ENVIRONMENT=perf-test \
 
 Timings taken through the gateway include it, so use them to check the scripts, not to measure the service.
 
-Pull requests run the same Compose stack, with `DURATION=30s`, in
-[check-pull-request.yml](.github/workflows/check-pull-request.yml). That proves the scripts work, not the service's
-performance, which is only measured in `perf-test`.
+Pull requests run `./run-local.sh` against the latest API image, with `DURATION=30s`, in
+[check-pull-request.yml](.github/workflows/check-pull-request.yml). The check fails if any test fails or the service
+doesn't start. It proves the scripts work, not the service's performance, which is only measured in `perf-test`.
 
 ## Stub or real epr-common-data-api
 
@@ -306,6 +316,7 @@ The same lines are in the run's logs in the CDP Portal and in `logs/<test>.log` 
 | `lib/summary.js`, `lib/vendor/` | The files each test writes when it ends |
 | `entrypoint.sh` | Runs the tests, writes `index.html` and uploads the results |
 | `compose.yml`, `compose/` | The local stack |
+| `run-local.sh` | Starts the local stack and runs the suite, locally and in the pull request check |
 
 To add a test, add a script to `tests/` that exports `handleSummary` (see [Results](#results)), add it to the `case`
 in `entrypoint.sh` and to the tables above. Tag every

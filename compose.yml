@@ -1,7 +1,7 @@
 # Runs the suite locally against a released image of waste-submit-reg-packaging-api,
 # with Postgres for the service, waste-submit-stubs standing in for epr-common-data-api
-# and LocalStack standing in for the results bucket.
-#   docker compose up --build --exit-code-from development
+# and LocalStack standing in for the results bucket. Start it with ./run-local.sh, which
+# sets SERVICE_GIT_HASH (see liquibase) and fails if any service doesn't start.
 services:
   development:
     build: .
@@ -23,6 +23,8 @@ services:
       UPSTREAM: ${UPSTREAM:-stub}
       PACKAGING_YEAR: ${PACKAGING_YEAR:-2025}
       P95_MS: ${P95_MS:-20000}
+      PERIODS_P95_MS: ${PERIODS_P95_MS:-1000}
+      ERROR_RATE: ${ERROR_RATE:-0.01}
       API_CLIENT_ID: PerformanceTests
       API_CLIENT_SECRET: performance-tests-pwd
       PROFILE: ${PROFILE:-all}
@@ -62,6 +64,28 @@ services:
     networks:
       - performance-tests
 
+  # Applies the service's Liquibase changelog, as "Apply Changelog" does in CDP, then exits.
+  # The changelog isn't in the service image, so it comes from the API repo at the commit the
+  # image was built from: SERVICE_GIT_HASH, the image's git.hash label, which ./run-local.sh
+  # sets. Unset, main is used, which may be ahead of the image.
+  liquibase:
+    build:
+      context: https://github.com/DEFRA/waste-submit-reg-packaging-api.git#${SERVICE_GIT_HASH:-main}:changelog
+      dockerfile_inline: |
+        FROM liquibase/liquibase:5.0.1
+        RUN lpm add postgresql --global
+        COPY . /liquibase/changelog
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - --changelog-file=db.changelog.xml
+      - --url=jdbc:postgresql://postgres:5432/waste_submit_reg_packaging_api
+      - --username=waste_submit_reg_packaging_api
+      - update
+    networks:
+      - performance-tests
+
   # epr-common-data-api, where the service reads approved submissions from: the same
   # waste-submit-stubs image that runs in perf-test. 2024 to 2027 are sized from production
   # counts and 2023 is small fixed data. COMMON_DATA_API_LATENCY_MS and
@@ -85,12 +109,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      liquibase:
+        condition: service_completed_successfully
       waste-submit-stubs:
         condition: service_healthy
     env_file:
       - 'compose/aws.env'
     environment:
       ASPNETCORE_URLS: http://+:8085
+      # The service won't start without a metrics target. In CDP that's AWS_EMF_NAMESPACE;
+      # here request metrics go to stdout, as in the API's own compose.yml.
+      AWS_EMF_ENVIRONMENT: Local
       Acl__Clients__PerformanceTests__Type: ApiKey
       Acl__Clients__PerformanceTests__Secret: performance-tests-pwd
       Acl__Clients__PerformanceTests__Scopes__0: read
