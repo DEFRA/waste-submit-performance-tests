@@ -45,8 +45,8 @@ The packaging endpoints are:
 The submission periods endpoints, always asked for as a compliance scheme, which sees every period:
 
 - `GET /submission-periods/packaging` (tagged `submission-periods`)
-- `GET /submission-periods/packaging/for-submitter-type` (tagged `periods-for-submitter-type`)
-- `GET /submission-periods/packaging/{submissionPeriod}/for-submitter-type` (tagged `period-for-submitter-type`), for
+- `GET /submission-periods/packaging-tiles` (tagged `periods-for-submitter-type`)
+- `GET /submission-periods/packaging-tiles?name={submissionPeriod}` (tagged `period-for-submitter-type`), for
   a period picked at random from those the service returns
 
 ## Thresholds
