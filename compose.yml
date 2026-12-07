@@ -123,6 +123,8 @@ services:
       Acl__Clients__PerformanceTests__Type: ApiKey
       Acl__Clients__PerformanceTests__Secret: performance-tests-pwd
       Acl__Clients__PerformanceTests__Scopes__0: read
+      # For starting a packaging file upload.
+      Acl__Clients__PerformanceTests__Scopes__1: write
       CommonDataApi__BaseUrl: http://waste-submit-stubs:8085/epr-common-data-api
       Postgres__Host: postgres
       Postgres__UseIamAuthentication: false
