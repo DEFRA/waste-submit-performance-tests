@@ -30,7 +30,7 @@ The published endpoints are in three groups:
 - **Packaging file upload**, for the frontend and the CDP uploader: a producer uploads a file a few times in a
   reporting period. Each call writes or reads one packaging submission in the API's own database.
 
-Neither needs a stress, spike, soak or capacity test.
+None of them needs a stress, spike, soak or capacity test.
 
 | Test | Load | Proves |
 |---|---|---|
@@ -74,7 +74,7 @@ A test fails if any of these are missed. They are in [lib/thresholds.js](lib/thr
 | Response time, p95, for each submission periods endpoint separately | Under 1 s (`PERIODS_P95_MS`, default 1000) |
 | Response time, p95, for each packaging file upload endpoint separately | Under 1 s (`UPLOAD_P95_MS`, default 1000) |
 | Failed requests | Under 1% (smoke: none) |
-| Checks (status 200, and `items` is an array or at least one period is returned) | Over 99% (smoke: all) |
+| Checks (status 200, and `items` is an array or at least one period is returned; for a packaging file upload, the start returns the submission and the callback path, the submission is read back with a `nextStep`, and the uploader's report gets 204) | Over 99% (smoke: all) |
 | Dropped iterations (`response-time` only) | None |
 
 The 20 s p95 is for runs with the stub's Typical latency, 7.4 to 14.2 s upstream, which is how `perf-test` runs: it's
@@ -231,7 +231,10 @@ release evidence.
 The packaging endpoints need the `read` scope, and starting a packaging file upload needs `write`. The service takes an API key as HTTP Basic credentials,
 `Authorization: Basic base64(clientId:secret)`, for a client in its `Acl:Clients` list. See
 [Service-to-service authentication](https://github.com/DEFRA/waste-submit-reg-packaging-api#service-to-service-authentication)
-in the service's README. `/health` never needs it.
+in the service's README. `/health` never needs it. Nor does the CDP uploader's report
+(`POST /packaging/file-uploads/{fileId}/scan-result/{token}`): the uploader sends no credentials, so the suite sends
+none on that call either, and the token in the path is the secret. That path is never logged whole, and never used as
+a metric tag.
 
 The suite calls as its own client, `PerformanceTests`, so its traffic and access stay apart from the frontend's. To set it
 up in `perf-test`:
