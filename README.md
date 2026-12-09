@@ -21,19 +21,21 @@ Portal in the `perf-test` environment. They cover
 Only the API's **published** endpoints are tested: the ones in its v1 OpenAPI document. When an endpoint is
 published, add it here. Whether an endpoint is correct is not tested here; that is the API's own test project.
 
-The published endpoints are in two groups:
+The published endpoints are in three groups:
 
 - **Packaging**, for the Obligations service: low traffic, and slow because each call reads a whole year from
   epr-common-data-api. What matters is that the data comes back in good time when Obligations asks for it.
 - **Submission periods**, for the frontends: called as pages load, and fast because they read a few rows from the
   API's own database.
+- **Packaging file upload**, for the frontend and the CDP uploader: a producer uploads a file a few times in a
+  reporting period. Each call writes or reads one packaging submission in the API's own database.
 
-Neither needs a stress, spike, soak or capacity test.
+None of them needs a stress, spike, soak or capacity test.
 
 | Test | Load | Proves |
 |---|---|---|
-| `smoke` | 1 request to `/health`, to `producer-material-totals-by-submitter`, to `producer-material-totals` for the 2 largest submitters, and to each submission periods endpoint. With the stub, also its `/health` | The service is up, the test data is right and, with the stub, that `by-submitter` returns exactly the stub's submitters, so the service is reading from the stub. **It is a gate:** if it fails, the other tests don't run |
-| `response-time` | For 5 minutes, all at once: 1 request a minute to each packaging endpoint, and 60 a minute to each submission periods endpoint | Each endpoint answers within its p95 threshold under steady, realistic load. Obligations calls `by-submitter` about once a day and `for-submitter` a few times an hour at most. The submission periods rate is a working figure for page loads |
+| `smoke` | 1 request to `/health`, to `producer-material-totals-by-submitter`, to `producer-material-totals` for the 2 largest submitters, and to each submission periods endpoint, and 1 packaging file upload. With the stub, also its `/health` | The service is up, the test data is right and, with the stub, that `by-submitter` returns exactly the stub's submitters, so the service is reading from the stub. **It is a gate:** if it fails, the other tests don't run |
+| `response-time` | For 5 minutes, all at once: 1 request a minute to each packaging endpoint, 60 a minute to each submission periods endpoint, and 10 packaging file uploads a minute | Each endpoint answers within its p95 threshold under steady, realistic load. Obligations calls `by-submitter` about once a day and `for-submitter` a few times an hour at most. The submission periods rate is a working figure for page loads |
 | `burst` | 10 consumers at once, each asking for 10 submitters' totals in parallel, 3 times | An occasional stress check, well above Obligations' real traffic. **Not part of the regular run**: run it with the `burst` profile |
 
 The packaging endpoints are:
@@ -49,6 +51,19 @@ The submission periods endpoints, always asked for as a compliance scheme, which
 - `GET /submission-periods/packaging-tiles?name={submissionPeriod}` (tagged `period-for-submitter-type`), for
   a period picked at random from those the service returns
 
+A packaging file upload is these three, one after the other ([lib/file-upload.js](lib/file-upload.js)):
+
+- `POST /packaging/submissions/file-uploads` (tagged `start-file-upload`), as the frontend starts an upload
+- `GET /packaging/submissions/{packagingSubmissionId}` (tagged `packaging-submission`), as the frontend's waiting
+  page asks what to do next
+- `POST /packaging/file-uploads/{fileId}/scan-result/{token}` (tagged `file-scan-result`), as the CDP uploader
+  reports the result. The report says the file was rejected, so nothing claims a file is in S3
+
+No file is uploaded: the API never receives one, only the uploader's report. **These write to the environment's
+database.** Each upload adds a packaging submission with one file, for a random organisation ID that no user belongs
+to, so uploads never meet on one submission and no real organisation's data is touched. A default `response-time`
+run adds 50.
+
 ## Thresholds
 
 A test fails if any of these are missed. They are in [lib/thresholds.js](lib/thresholds.js).
@@ -57,14 +72,16 @@ A test fails if any of these are missed. They are in [lib/thresholds.js](lib/thr
 |---|---|
 | Response time, p95, for each packaging endpoint separately | Under 20 s (`P95_MS`, default 20000) |
 | Response time, p95, for each submission periods endpoint separately | Under 1 s (`PERIODS_P95_MS`, default 1000) |
+| Response time, p95, for each packaging file upload endpoint separately | Under 1 s (`UPLOAD_P95_MS`, default 1000) |
 | Failed requests | Under 1% (smoke: none) |
-| Checks (status 200, and `items` is an array or at least one period is returned) | Over 99% (smoke: all) |
+| Checks (status 200, and `items` is an array or at least one period is returned; for a packaging file upload, the start returns the submission and the callback path, the submission is read back with a `nextStep`, and the uploader's report gets 204) | Over 99% (smoke: all) |
 | Dropped iterations (`response-time` only) | None |
 
 The 20 s p95 is for runs with the stub's Typical latency, 7.4 to 14.2 s upstream, which is how `perf-test` runs: it's
 what Obligations would see. With the stub's latency at None, to measure the service's own cost, use `P95_MS=2000`.
 The 1 s p95 for the submission periods endpoints has no upstream in it: each is a simple lookup in the
-service's own database.
+service's own database. The packaging file upload endpoints have the same limit for the same reason: each is one
+write or read of a packaging submission there.
 The two packaging figures are working figures until business stakeholders agree them, as the EPR Test Strategy requires (SUB-445).
 
 
@@ -211,16 +228,19 @@ release evidence.
 
 ## Authentication
 
-The packaging endpoints need the `read` scope. The service takes an API key as HTTP Basic credentials,
+The packaging endpoints need the `read` scope, and starting a packaging file upload needs `write`. The service takes an API key as HTTP Basic credentials,
 `Authorization: Basic base64(clientId:secret)`, for a client in its `Acl:Clients` list. See
 [Service-to-service authentication](https://github.com/DEFRA/waste-submit-reg-packaging-api#service-to-service-authentication)
-in the service's README. `/health` never needs it.
+in the service's README. `/health` never needs it. Nor does the CDP uploader's report
+(`POST /packaging/file-uploads/{fileId}/scan-result/{token}`): the uploader sends no credentials, so the suite sends
+none on that call either, and the token in the path is the secret. That path is never logged whole, and never used as
+a metric tag.
 
 The suite calls as its own client, `PerformanceTests`, so its traffic and access stay apart from the frontend's. To set it
 up in `perf-test`:
 
-1. In cdp-app-config, for waste-submit-reg-packaging-api in `perf-test`: `Acl__Clients__PerformanceTests__Type=ApiKey`
-   and `Acl__Clients__PerformanceTests__Scopes__0=read`.
+1. In cdp-app-config, for waste-submit-reg-packaging-api in `perf-test`: `Acl__Clients__PerformanceTests__Type=ApiKey`,
+   `Acl__Clients__PerformanceTests__Scopes__0=read` and `Acl__Clients__PerformanceTests__Scopes__1=write`.
 2. In the CDP Portal, on the service's secrets for `perf-test`: `Acl__Clients__PerformanceTests__Secret`, a new random
    value. Redeploy the service so it picks the client up.
 3. In the CDP Portal, on this test suite's secrets for `perf-test`: `API_CLIENT_ID=PerformanceTests` and
@@ -255,12 +275,14 @@ secrets are set, so the defaults apply.
 | `REQUEST_TIMEOUT` | `60s` | Each request's timeout, above PRD's slowest epr-common-data-api database time (35 s) |
 | `RATE_PER_MIN` | `1` | `response-time`: requests a minute, per packaging endpoint |
 | `PERIODS_RATE_PER_MIN` | `60` | `response-time`: requests a minute, per submission periods endpoint |
+| `UPLOAD_RATE_PER_MIN` | `10` | `response-time`: packaging file uploads a minute, each one three requests |
 | `DURATION` | `5m` | `response-time`: how long it runs |
 | `BURST_VUS` | `10` | `burst`: how many consumers at once |
 | `BURST_ITERATIONS` | `3` | `burst`: rounds per consumer |
 | `BURST_SUBMITTERS` | `10` | `burst`: submitters asked for in each round, largest first. Every request fetches the whole year upstream |
 | `P95_MS` | `20000` | The p95 limit for the packaging endpoints, for one run |
 | `PERIODS_P95_MS` | `1000` | The p95 limit for the submission periods endpoints, for one run |
+| `UPLOAD_P95_MS` | `1000` | The p95 limit for the packaging file upload endpoints, for one run |
 | `ERROR_RATE` | `0.01` | The failed-request limit for one run |
 | `LOG_FAILURES` | `5` | Failed responses each VU logs per endpoint and status. `0` turns the logging off |
 | `RESULTS_OUTPUT_S3_PATH` | Set by CDP | Where the results are uploaded. Nothing is uploaded when it is unset |

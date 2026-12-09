@@ -9,16 +9,22 @@
 // their rate is higher and their p95 limit much tighter (lib/thresholds.js). They read the
 // service's own database, so the upstream's latency doesn't reach them.
 //
+// Packaging file uploads run alongside too: each one starts an upload, reads the submission and takes the
+// uploader's report, all in the service's own database. A producer uploads a file a few times in a reporting
+// period, so 10 a minute is far more than real traffic.
+//
 // RATE_PER_MIN (default 1, per packaging endpoint), PERIODS_RATE_PER_MIN (default 60, per
-// submission periods endpoint) and DURATION (default 5m) change the load.
+// submission periods endpoint), UPLOAD_RATE_PER_MIN (default 10) and DURATION (default 5m) change the load.
 import http from 'k6/http'
 import { endpoints, params, pickSubmitterId, submissionPeriodNames, testData } from '../lib/config.js'
 import { checkItemsResponse, checkPeriodResponse, checkPeriodsResponse } from '../lib/checks.js'
 import { buildHandleSummary } from '../lib/summary.js'
-import { loadThresholds, PERIODS_ENDPOINTS } from '../lib/thresholds.js'
+import { uploadAPackagingFile } from '../lib/file-upload.js'
+import { loadThresholds, PERIODS_ENDPOINTS, UPLOAD_ENDPOINTS } from '../lib/thresholds.js'
 
 const rate = Number(__ENV.RATE_PER_MIN || 1)
 const periodsRate = Number(__ENV.PERIODS_RATE_PER_MIN || 60)
+const uploadRate = Number(__ENV.UPLOAD_RATE_PER_MIN || 10)
 const duration = __ENV.DURATION || '5m'
 
 const steady = {
@@ -36,10 +42,11 @@ export const options = {
     forSubmitter: { ...steady, exec: 'forSubmitter' },
     submissionPeriods: { ...steady, rate: periodsRate, exec: 'submissionPeriods' },
     periodsForSubmitterType: { ...steady, rate: periodsRate, exec: 'periodsForSubmitterType' },
-    periodForSubmitterType: { ...steady, rate: periodsRate, exec: 'periodForSubmitterType' }
+    periodForSubmitterType: { ...steady, rate: periodsRate, exec: 'periodForSubmitterType' },
+    packagingFileUpload: { ...steady, rate: uploadRate, exec: 'packagingFileUpload' }
   },
   thresholds: {
-    ...loadThresholds(['by-submitter', 'for-submitter', ...PERIODS_ENDPOINTS]),
+    ...loadThresholds(['by-submitter', 'for-submitter', ...PERIODS_ENDPOINTS, ...UPLOAD_ENDPOINTS]),
     // A dropped iteration means every VU was still waiting on a slow response.
     dropped_iterations: ['count==0']
   }
@@ -75,6 +82,10 @@ export function periodForSubmitterType(data) {
     'period-for-submitter-type',
     submissionPeriod
   )
+}
+
+export function packagingFileUpload(data) {
+  uploadAPackagingFile(data.submissionPeriods[0])
 }
 
 export const handleSummary = buildHandleSummary('response-time')

@@ -11,6 +11,7 @@ import http from 'k6/http'
 import { check } from 'k6'
 import { endpoints, params, stubUrl, submissionPeriodNames, testData } from '../lib/config.js'
 import { checkItemsResponse, checkPeriodResponse, checkPeriodsResponse, checkStatus } from '../lib/checks.js'
+import { uploadAPackagingFile } from '../lib/file-upload.js'
 import { failureThresholds } from '../lib/thresholds.js'
 import { buildHandleSummary } from '../lib/summary.js'
 
@@ -82,6 +83,9 @@ export default function (data) {
     'period-for-submitter-type',
     submissionPeriod
   )
+
+  // A packaging file upload, which writes to the service's own database.
+  uploadAPackagingFile(submissionPeriod)
 }
 
 function submitterIdsIn(res) {
