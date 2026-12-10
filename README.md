@@ -107,6 +107,7 @@ The Portal passes the run's profile to the suite as `PROFILE`.
 | `smoke` | `smoke` only |
 | `response-time` | `response-time` only |
 | `burst` | `burst` only |
+| `upload-timing` | `upload-timing` only. Sends real files: see [Upload timing](#upload-timing) |
 
 ### Running automatically
 
@@ -186,6 +187,96 @@ Timings taken through the gateway include it, so use them to check the scripts, 
 Pull requests run `./run-local.sh` against the latest API image, with `DURATION=30s`, in
 [check-pull-request.yml](.github/workflows/check-pull-request.yml). The check fails if any test fails or the service
 doesn't start. It proves the scripts work, not the service's performance, which is only measured in `perf-test`.
+
+## Upload timing
+
+`upload-timing` times how long a user waits for their file's result while several keep uploading. Unlike the other
+tests it goes through the real CDP uploader with a real file, as the frontend does.
+
+By default 10 users keep uploading for 3 minutes. They start 3 seconds apart, and each starts a new upload as soon as
+the last one's result comes, so once all have started 10 uploads are in progress at once for the rest of the run. When
+the 3 minutes end no new upload starts, and those in progress are seen through to their result.
+
+Each user always uploads the same size of file. By default 20% of the users have 5 MB files, 20% 1 MB, 30% 500 KB and
+30% 100 KB (`UPLOAD_FILE_MIX`): with 10 users, 2, 2, 3 and 3. Users are shared out by percentage; when that doesn't
+come out in whole users, the rest go to the sizes with the largest remainders, first listed on a tie. The sizes take turns in the start order,
+so the stagger mixes them. Each time below is also reported for each size, as `{size:20MB}` and so on.
+
+Each upload is:
+
+1. `start-file-upload`: the service starts the upload and gives the callback path.
+2. `uploader-initiate`: the uploader's `/initiate`, with the frontend's file types, size limit and bucket.
+3. `upload-and-scan`: the file is posted.
+4. `file-sent`: as the frontend does when the browser comes back. It starts the service's time limit.
+5. `file-sent` again, and the uploader's `/status`, every `UPLOAD_POLL_SECONDS`, as the checking page does, until
+   the file's status in the service is no longer `Uploading`: the uploader's callback has arrived.
+
+It reports these, in `summary.html` and the log's summary, with one `upload result` line per upload in the log:
+
+| Metric | From | To |
+|---|---|---|
+| `upload_send_duration` | The file's post starting | The uploader's answer (302): the browser would go to the checking page |
+| `upload_scan_duration` | That answer | The uploader's `/status` saying `ready`: the scan is done |
+| `upload_callback_duration` | That answer | The service having the result: what the user waits for on the checking page |
+| `upload_total_duration` | The file's post starting | The service having the result |
+
+The scan and callback times are as precise as the polling: within `UPLOAD_POLL_SECONDS` (default 1 s).
+
+It fails if any upload's `upload_callback_duration` reaches the service's time limit, 240 s
+(`Packaging:UploadTimeoutSeconds`, set here as `UPLOAD_TIME_LIMIT_MS`): that user would be told to try again. It also
+fails if a result never comes, a file isn't stored (rejected or failed), any request fails, or the service's own two
+endpoints' p95 is over `UPLOAD_P95_MS`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `UPLOAD_USERS` | `10` | Users uploading at once |
+| `UPLOAD_FILE_MIX` | `5MB:20,1MB:20,500KB:30,100KB:30` | File sizes and the percentage of users with each, as `size:percent` pairs in KB or MB (1 MB = 1024 KB). The percentages must add up to 100. The frontend's limit is 256 MB |
+| `UPLOAD_DURATION` | `3m` | How long new uploads keep starting |
+| `UPLOAD_STAGGER_SECONDS` | `3` | Seconds between one user's first upload and the next user's |
+| `UPLOAD_POLL_SECONDS` | `1` | How often each user asks for the result |
+| `UPLOAD_TIME_LIMIT_MS` | `240000` | The service's time limit for the uploader's report |
+| `UPLOAD_SEND_TIMEOUT` | `10m` | The file post's timeout |
+| `UPLOAD_S3_BUCKET` | None. **Required** | The frontend's bucket, its `CDP_UPLOADER_S3_BUCKET` in cdp-app-config. In `perf-test`, `perf-test-waste-submit-packaging-files-05244` |
+| `UPLOAD_S3_PATH` | `performance-tests/upload-timing` | The folder in the bucket the uploader puts the test's files in, apart from anyone else's. See [Clearing the test's files](#clearing-the-tests-files) |
+| `UPLOADER_URL` | `https://cdp-uploader.<ENVIRONMENT>.cdp-int.defra.cloud` | The uploader, for `/initiate` and `/status` |
+| `UPLOAD_BASE_URL` | `https://waste-submit-reg-packaging-fe.<ENVIRONMENT>.cdp-int.defra.cloud` | Where the file is posted. A browser posts to the frontend's host, so the default takes the same route |
+| `CALLBACK_BASE_URL` | `SERVICE_URL` | The service's address as the uploader calls it back |
+
+**It writes to the environment.** Every upload puts a real file in the frontend's bucket and adds a packaging
+submission, for a random organisation that no user belongs to. It needs the service at 0.19.0 or later, for
+`file-sent`, and the suite's client needs the `write` scope.
+
+In CDP, set `UPLOAD_S3_BUCKET` and any other of these in
+`services/waste-submit-performance-tests/perf-test/waste-submit-performance-tests.env` in cdp-app-config, then run the
+suite from the Portal with the `upload-timing` profile.
+
+### Clearing the test's files
+
+Every upload leaves its file in the bucket, so clear them **after each `upload-timing` run in `perf-test`**, or the
+bucket fills up. The test's files are all in one folder, `performance-tests/upload-timing/` (`UPLOAD_S3_PATH`), so the
+commands below delete only those and leave any other file in the bucket alone.
+
+Run them in a CDP terminal for **waste-submit-reg-packaging-api** in `perf-test`, which can reach the bucket: open the
+service in the [CDP Portal](https://portal.cdp-int.defra.cloud/services/waste-submit-reg-packaging-api) and choose
+**Terminal**, then `perf-test`.
+
+1. See what is there: the number of files and their total size.
+
+   ```bash
+   aws s3 ls s3://perf-test-waste-submit-packaging-files-05244/performance-tests/upload-timing/ --recursive --summarize | tail -2
+   ```
+
+2. Delete them. **This can't be undone.** Check the path ends in `performance-tests/upload-timing/`: without it, the
+   command empties the whole bucket.
+
+   ```bash
+   aws s3 rm s3://perf-test-waste-submit-packaging-files-05244/performance-tests/upload-timing/ --recursive --quiet
+   ```
+
+3. Check the folder is empty: the first command again should show `Total Objects: 0`.
+
+If you ran the test with another `UPLOAD_S3_PATH`, use that folder instead. This clears the files only: the packaging
+submissions the test added stay in the service's database, each for a random organisation that no user belongs to.
 
 ## Stub or real epr-common-data-api
 
@@ -331,7 +422,7 @@ The same lines are in the run's logs in the CDP Portal and in `logs/<test>.log` 
 
 | Path | Contains |
 |---|---|
-| `tests/` | One k6 script per test |
+| `tests/` | One k6 script per test. `upload-timing.js` is the only one that uses the CDP uploader |
 | `lib/config.js` | The service's address, the test data and the request settings |
 | `lib/thresholds.js` | The pass/fail limits |
 | `lib/checks.js` | The checks every packaging response must pass |

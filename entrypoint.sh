@@ -6,6 +6,8 @@
 #   all (default)                   smoke, then response-time. Stops if smoke fails.
 #   smoke | response-time | burst   that test only. burst is an occasional stress check,
 #                                   so it isn't part of all.
+#   upload-timing                   sends real files through the CDP uploader and times
+#                                   their results. Writes to S3, so it isn't part of all.
 
 if [ -z "$ENVIRONMENT" ]; then
   echo "Error: ENVIRONMENT is not set" >&2
@@ -32,9 +34,9 @@ TARGET=${SERVICE_URL:-https://waste-submit-reg-packaging-api.${ENVIRONMENT}.cdp-
 
 case "$PROFILE" in
   all) TESTS="smoke response-time" ;;
-  smoke | response-time | burst) TESTS="$PROFILE" ;;
+  smoke | response-time | burst | upload-timing) TESTS="$PROFILE" ;;
   *)
-    echo "Error: unknown PROFILE '$PROFILE'. Use all, smoke, response-time or burst." >&2
+    echo "Error: unknown PROFILE '$PROFILE'. Use all, smoke, response-time, burst or upload-timing." >&2
     exit 2
     ;;
 esac
