@@ -23,8 +23,8 @@ published, add it here. Whether an endpoint is correct is not tested here; that 
 
 The published endpoints are in three groups:
 
-- **Packaging**, for the Obligations service: low traffic, and slow because each call reads a whole year from
-  epr-common-data-api. What matters is that the data comes back in good time when Obligations asks for it.
+- **Packaging**, for the Obligations service: low traffic, and slow because each call waits on a stored procedure
+  behind epr-common-data-api: the whole year for `by-submitter`, one submitter for `for-submitter`. What matters is that the data comes back in good time when Obligations asks for it.
 - **Submission periods**, for the frontends: called as pages load, and fast because they read a few rows from the
   API's own database.
 - **Packaging file upload**, for the frontend and the CDP uploader: a producer uploads a file a few times in a
@@ -34,7 +34,7 @@ None of them needs a stress, spike, soak or capacity test.
 
 | Test | Load | Proves |
 |---|---|---|
-| `smoke` | 1 request to `/health`, to `producer-material-totals-by-submitter`, to `producer-material-totals` for the 2 largest submitters, and to each submission periods endpoint, and 1 packaging file upload. With the stub, also its `/health` | The service is up, the test data is right and, with the stub, that `by-submitter` returns exactly the stub's submitters, so the service is reading from the stub. **It is a gate:** if it fails, the other tests don't run |
+| `smoke` | 1 request to `/health`, to `producer-material-totals-by-submitter`, to `producer-material-totals` for the direct registrant and the compliance scheme with the most producers, and to each submission periods endpoint, and 1 packaging file upload. With the stub, also its `/health` | The service is up, the test data is right, each one-submitter call returns the same producers as `by-submitter` does for it and, with the stub, that `by-submitter` returns exactly the stub's submitters, so the service is reading from the stub. **It is a gate:** if it fails, the other tests don't run |
 | `response-time` | For 5 minutes, all at once: 1 request a minute to each packaging endpoint, 60 a minute to each submission periods endpoint, and 10 packaging file uploads a minute | Each endpoint answers within its p95 threshold under steady, realistic load. Obligations calls `by-submitter` about once a day and `for-submitter` a few times an hour at most. The submission periods rate is a working figure for page loads |
 | `burst` | 10 consumers at once, each asking for 10 submitters' totals in parallel, 3 times | An occasional stress check, well above Obligations' real traffic. **Not part of the regular run**: run it with the `burst` profile |
 
@@ -362,7 +362,7 @@ secrets are set, so the defaults apply.
 | `UPSTREAM_LABEL` | `waste-submit-stubs`, or `real epr-common-data-api` | What the report calls the upstream, for example `Azure TST1` |
 | `SUBMITTER_IDS` | Found by the suite | Comma-separated submitter organisation IDs to ask for. Otherwise they come from the stub (`stub`) or from the service's `by-submitter` response (`real`) |
 | `ALLOW_BURST_ON_REAL` | Unset | `true` lets `burst` run with `UPSTREAM=real` |
-| `SMOKE_SUBMITTERS` | `2` | `smoke`: how many submitters to ask for one at a time, largest first |
+| `SMOKE_SUBMITTERS` | `1` | `smoke`: how many submitters of each type (direct registrant, compliance scheme) to ask for one at a time, most producers first. Each must return the same producers as `by-submitter` does for it |
 | `REQUEST_TIMEOUT` | `60s` | Each request's timeout, above PRD's slowest epr-common-data-api database time (35 s) |
 | `RATE_PER_MIN` | `1` | `response-time`: requests a minute, per packaging endpoint |
 | `PERIODS_RATE_PER_MIN` | `60` | `response-time`: requests a minute, per submission periods endpoint |
@@ -370,7 +370,7 @@ secrets are set, so the defaults apply.
 | `DURATION` | `5m` | `response-time`: how long it runs |
 | `BURST_VUS` | `10` | `burst`: how many consumers at once |
 | `BURST_ITERATIONS` | `3` | `burst`: rounds per consumer |
-| `BURST_SUBMITTERS` | `10` | `burst`: submitters asked for in each round, largest first. Every request fetches the whole year upstream |
+| `BURST_SUBMITTERS` | `10` | `burst`: submitters asked for in each round, largest first. Every request runs the upstream's one-submitter query |
 | `P95_MS` | `20000` | The p95 limit for the packaging endpoints, for one run |
 | `PERIODS_P95_MS` | `1000` | The p95 limit for the submission periods endpoints, for one run |
 | `UPLOAD_P95_MS` | `1000` | The p95 limit for the packaging file upload endpoints, for one run |
@@ -442,8 +442,12 @@ request with `params('<endpoint>')` from `lib/config.js` so the thresholds can s
   `https://waste-submit-stubs.perf-test.cdp-int.defra.cloud/epr-common-data-api` in cdp-app-config. The stub's data
   is synthetic, sized from production counts. Each run's report records the stub's version, dataset and latency, which
   the release evidence needs.
-- **Both endpoints fetch the whole year upstream.** Every request costs about 11 MB from epr-common-data-api, and with
-  the stub's Typical latency, 7.4 to 14.2 s. That's why the p95 limit is 20 s and the request timeout 60 s.
+- **Each packaging endpoint has its own upstream route.** `by-submitter` calls `v1/pom/approved-submissions/{year}`,
+  about 11 MB a request. Since API 0.18.0, `for-submitter` calls `v1/pom/approved-submissions/{year}/organisation/{id}`,
+  which returns only that submitter's rows. waste-submit-stubs has that route from 0.7.0: an older stub answers 501,
+  which the service turns into a 500, so `smoke` fails. The stub waits with the same latency on both routes (Typical:
+  7.4 to 14.2 s), so stub runs show no difference between them. That's why the p95 limit is 20 s and the request
+  timeout 60 s.
 - **`producer-material-totals-by-submitter` is not paged.** It returns every approved submission for the year, so its
   response grows with real data. Watch its p95 and `data_received` most closely once real data lands.
 - **A cold service is slower.** The first requests after the service starts take longer while .NET warms up. With the

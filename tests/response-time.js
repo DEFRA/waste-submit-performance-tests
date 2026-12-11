@@ -17,7 +17,7 @@
 // submission periods endpoint), UPLOAD_RATE_PER_MIN (default 10) and DURATION (default 5m) change the load.
 import http from 'k6/http'
 import { endpoints, params, pickSubmitterId, submissionPeriodNames, testData } from '../lib/config.js'
-import { checkItemsResponse, checkPeriodResponse, checkPeriodsResponse } from '../lib/checks.js'
+import { checkItemsResponse, checkPeriodResponse, checkPeriodsResponse, checkProducersResponse } from '../lib/checks.js'
 import { buildHandleSummary } from '../lib/summary.js'
 import { uploadAPackagingFile } from '../lib/file-upload.js'
 import { loadThresholds, PERIODS_ENDPOINTS, UPLOAD_ENDPOINTS } from '../lib/thresholds.js'
@@ -61,7 +61,10 @@ export function bySubmitter() {
 }
 
 export function forSubmitter(data) {
-  checkItemsResponse(http.get(endpoints.forSubmitter(pickSubmitterId(data)), params('for-submitter')), 'for-submitter')
+  checkProducersResponse(
+    http.get(endpoints.forSubmitter(pickSubmitterId(data)), params('for-submitter')),
+    'for-submitter'
+  )
 }
 
 export function submissionPeriods() {
