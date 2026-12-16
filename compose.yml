@@ -1,6 +1,6 @@
 # Runs the suite locally against a released image of waste-submit-reg-packaging-api,
 # with Postgres for the service, waste-submit-stubs standing in for epr-common-data-api
-# and LocalStack standing in for the results bucket. Start it with ./run-local.sh, which
+# and Floci standing in for the results bucket. Start it with ./run-local.sh, which
 # sets SERVICE_GIT_HASH (see liquibase) and fails if any service doesn't start.
 services:
   development:
@@ -12,7 +12,7 @@ services:
         condition: service_healthy
       waste-submit-stubs:
         condition: service_healthy
-      localstack:
+      floci:
         condition: service_healthy
     env_file:
       - 'compose/aws.env'
@@ -29,25 +29,21 @@ services:
       API_CLIENT_SECRET: performance-tests-pwd
       PROFILE: ${PROFILE:-all}
       DURATION: ${DURATION:-5m}
-      S3_ENDPOINT: http://localstack:4566
+      S3_ENDPOINT: http://floci:4566
       RESULTS_OUTPUT_S3_PATH: s3://test-results
     networks:
       - performance-tests
 
-  localstack:
-    image: localstack/localstack:4.3.0
+  # Emulates S3 for the results bucket (https://floci.io). It runs compose/floci on start-up, which
+  # makes the bucket. Its health check is in the image.
+  floci:
+    image: floci/floci:latest-compat
     env_file:
       - 'compose/aws.env'
     environment:
-      LS_LOG: WARN
-      SERVICES: s3
+      FLOCI_DEFAULT_REGION: eu-west-2
     volumes:
-      - ./compose/localstack:/etc/localstack/init/ready.d
-    healthcheck:
-      test: ['CMD', 'stat', '/tmp/READY']
-      interval: 3s
-      start_period: 5s
-      retries: 10
+      - ./compose/floci:/etc/floci/init/start.d:ro
     networks:
       - performance-tests
 
