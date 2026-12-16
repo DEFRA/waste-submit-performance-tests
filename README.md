@@ -125,7 +125,7 @@ CDP's guide to scheduled runs is
 ## Running locally
 
 You need Docker. [compose.yml](compose.yml) starts a released image of the API with its Postgres,
-[waste-submit-stubs](https://github.com/DEFRA/waste-submit-stubs) in place of epr-common-data-api, LocalStack in place
+[waste-submit-stubs](https://github.com/DEFRA/waste-submit-stubs) in place of epr-common-data-api, Floci in place
 of the results bucket, and the suite. Start it with [run-local.sh](run-local.sh):
 
 ```bash
