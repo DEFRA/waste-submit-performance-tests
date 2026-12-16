@@ -1,7 +1,7 @@
 # k6 is a single static binary; copy it from Grafana's image at a pinned version.
-FROM grafana/k6:2.3.0 AS k6
+FROM grafana/k6:2.4.0 AS k6
 
-FROM alpine:3.22
+FROM alpine:3.24
 
 # The AWS CLI publishes the results to the S3 path the CDP Portal gives each run; jq
 # reads each test's summary.json into the index page.
