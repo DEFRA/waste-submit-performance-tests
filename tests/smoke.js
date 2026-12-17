@@ -10,7 +10,7 @@
 // call reads only that submitter upstream, but with realistic latency every one still takes seconds.
 import http from 'k6/http'
 import { check } from 'k6'
-import { endpoints, params, stubUrl, submissionPeriodNames, testData } from '../lib/config.js'
+import { endpoints, packagingSubmissionPeriods, params, stubUrl, testData } from '../lib/config.js'
 import {
   checkItemsResponse,
   checkPeriodResponse,
@@ -95,15 +95,15 @@ export default function (data) {
     http.get(endpoints.periodsForSubmitterType(), params('periods-for-submitter-type')),
     'periods-for-submitter-type'
   )
-  const submissionPeriod = submissionPeriodNames()[0]
+  const submissionPeriod = packagingSubmissionPeriods()[0]
   checkPeriodResponse(
-    http.get(endpoints.periodForSubmitterType(submissionPeriod), params('period-for-submitter-type')),
+    http.get(endpoints.periodForSubmitterType(submissionPeriod.name), params('period-for-submitter-type')),
     'period-for-submitter-type',
-    submissionPeriod
+    submissionPeriod.name
   )
 
   // A packaging file upload, which writes to the service's own database.
-  uploadAPackagingFile(submissionPeriod)
+  uploadAPackagingFile(submissionPeriod.id)
 }
 
 function itemsIn(res) {

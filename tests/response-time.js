@@ -16,7 +16,7 @@
 // RATE_PER_MIN (default 1, per packaging endpoint), PERIODS_RATE_PER_MIN (default 60, per
 // submission periods endpoint), UPLOAD_RATE_PER_MIN (default 10) and DURATION (default 5m) change the load.
 import http from 'k6/http'
-import { endpoints, params, pickSubmitterId, submissionPeriodNames, testData } from '../lib/config.js'
+import { endpoints, packagingSubmissionPeriods, params, pickSubmitterId, testData } from '../lib/config.js'
 import { checkItemsResponse, checkPeriodResponse, checkPeriodsResponse, checkProducersResponse } from '../lib/checks.js'
 import { buildHandleSummary } from '../lib/summary.js'
 import { uploadAPackagingFile } from '../lib/file-upload.js'
@@ -53,7 +53,7 @@ export const options = {
 }
 
 export function setup() {
-  return { ...testData(), submissionPeriods: submissionPeriodNames() }
+  return { ...testData(), submissionPeriods: packagingSubmissionPeriods() }
 }
 
 export function bySubmitter() {
@@ -79,16 +79,16 @@ export function periodsForSubmitterType() {
 }
 
 export function periodForSubmitterType(data) {
-  const submissionPeriod = data.submissionPeriods[Math.floor(Math.random() * data.submissionPeriods.length)]
+  const { name } = data.submissionPeriods[Math.floor(Math.random() * data.submissionPeriods.length)]
   checkPeriodResponse(
-    http.get(endpoints.periodForSubmitterType(submissionPeriod), params('period-for-submitter-type')),
+    http.get(endpoints.periodForSubmitterType(name), params('period-for-submitter-type')),
     'period-for-submitter-type',
-    submissionPeriod
+    name
   )
 }
 
 export function packagingFileUpload(data) {
-  uploadAPackagingFile(data.submissionPeriods[0])
+  uploadAPackagingFile(data.submissionPeriods[0].id)
 }
 
 export const handleSummary = buildHandleSummary('response-time')

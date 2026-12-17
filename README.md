@@ -53,7 +53,8 @@ The submission periods endpoints, always asked for as a compliance scheme, which
 
 A packaging file upload is these three, one after the other ([lib/file-upload.js](lib/file-upload.js)):
 
-- `POST /packaging/submissions/file-uploads` (tagged `start-file-upload`), as the frontend starts an upload
+- `POST /packaging/submissions/file-uploads` (tagged `start-file-upload`), as the frontend starts an upload, for the
+  newest submission period the service returns, named by its `id` (`submissionPeriodId`)
 - `GET /packaging/submissions/{packagingSubmissionId}` (tagged `packaging-submission`), as the frontend's waiting
   page asks what to do next
 - `POST /packaging/file-uploads/{fileId}/scan-result/{token}` (tagged `file-scan-result`), as the CDP uploader
