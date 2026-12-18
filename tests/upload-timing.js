@@ -35,10 +35,10 @@ import { Counter, Trend } from 'k6/metrics'
 import {
   callbackBaseUrl,
   endpoints,
+  packagingSubmissionPeriods,
   params,
   producerHeaders,
   randomUuid,
-  submissionPeriodNames,
   uploadBaseUrl,
   uploaderUrl
 } from '../lib/config.js'
@@ -188,7 +188,7 @@ export function setup() {
       `stored in s3://${__ENV.UPLOAD_S3_BUCKET}/${S3_PATH}/, poll every ${pollSeconds} s, time limit ${timeLimitMs / 1000} s, uploader ${uploaderUrl()}, ` +
       `files posted to ${uploadBaseUrl()}`
   )
-  return { submissionPeriod: submissionPeriodNames()[0] }
+  return { submissionPeriodId: packagingSubmissionPeriods()[0].id }
 }
 
 const uploaderParams = (endpoint, name, extra = {}) => ({
@@ -218,7 +218,7 @@ export default function (data) {
 
   const start = http.post(
     endpoints.startFileUpload(),
-    JSON.stringify({ organisationId, submissionPeriod: data.submissionPeriod }),
+    JSON.stringify({ organisationId, submissionPeriodId: data.submissionPeriodId }),
     params('start-file-upload', headers)
   )
   if (!checkFileUploadStarted(start, 'start-file-upload')) {
