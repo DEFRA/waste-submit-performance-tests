@@ -127,7 +127,7 @@ CDP's guide to scheduled runs is
 
 You need Docker. [compose.yml](compose.yml) starts a released image of the API with its Postgres,
 [waste-submit-stubs](https://github.com/DEFRA/waste-submit-stubs) in place of epr-common-data-api, Floci in place
-of the results bucket, and the suite. Start it with [run-local.sh](run-local.sh):
+of AWS, the CDP uploader for `upload-timing`, and the suite. Start it with [run-local.sh](run-local.sh):
 
 ```bash
 ./run-local.sh
@@ -139,6 +139,7 @@ example:
 ```bash
 SERVICE_VERSION=0.13.0 DURATION=30s ./run-local.sh
 PROFILE=smoke ./run-local.sh
+PROFILE=upload-timing UPLOAD_USERS=4 UPLOAD_DURATION=20s ./run-local.sh
 ```
 
 `SERVICE_VERSION` picks the API image (default `latest`), and the script pulls it each time. The stack gives the
@@ -185,8 +186,8 @@ ENVIRONMENT=perf-test \
 
 Timings taken through the gateway include it, so use them to check the scripts, not to measure the service.
 
-Pull requests run `./run-local.sh` against the latest API image, with `DURATION=30s`, in
-[check-pull-request.yml](.github/workflows/check-pull-request.yml). The check fails if any test fails or the service
+Pull requests run `./run-local.sh` against the latest API image, with `DURATION=30s`, and then `upload-timing` with a
+few small files, in [check-pull-request.yml](.github/workflows/check-pull-request.yml). The check fails if any test fails or the service
 doesn't start. It proves the scripts work, not the service's performance, which is only measured in `perf-test`.
 
 ## Upload timing
@@ -209,8 +210,14 @@ Each upload is:
 2. `uploader-initiate`: the uploader's `/initiate`, with the frontend's file types, size limit and bucket.
 3. `upload-and-scan`: the file is posted.
 4. `file-sent`: as the frontend does when the browser comes back. It starts the service's time limit.
-5. `file-sent` again, and the uploader's `/status`, every `UPLOAD_POLL_SECONDS`, as the checking page does, until
-   the file's status in the service is no longer `Uploading`: the uploader's callback has arrived.
+5. `file-sent` again, and the uploader's `/status`, every `UPLOAD_POLL_SECONDS`, as the checking page does. The
+   file's status in the service is `Uploading` until the uploader's callback arrives, then `Validating` until the
+   service has checked the file. The upload ends when it is neither.
+
+Every file is valid: it has the 15 columns the service requires, in order, and a six-digit `organisation_id` on every
+row. So every upload must end `Valid`. When the service's file rules change, change the file in
+[tests/upload-timing.js](tests/upload-timing.js) with them: a file turned away early would make validation look faster
+than it is.
 
 It reports these, in `summary.html` and the log's summary, with one `upload result` line per upload in the log:
 
@@ -218,15 +225,21 @@ It reports these, in `summary.html` and the log's summary, with one `upload resu
 |---|---|---|
 | `upload_send_duration` | The file's post starting | The uploader's answer (302): the browser would go to the checking page |
 | `upload_scan_duration` | That answer | The uploader's `/status` saying `ready`: the scan is done |
-| `upload_callback_duration` | That answer | The service having the result: what the user waits for on the checking page |
-| `upload_total_duration` | The file's post starting | The service having the result |
+| `upload_callback_duration` | That answer | The uploader's callback reaching the service |
+| `upload_validation_duration` | The callback reaching the service | The service having validated the file. It includes any wait behind other files: each instance validates one at a time |
+| `upload_total_duration` | The file's post starting | The service having validated the file: all of the user's wait |
 
-The scan and callback times are as precise as the polling: within `UPLOAD_POLL_SECONDS` (default 1 s).
+The scan, callback and validation times are as precise as the polling: within `UPLOAD_POLL_SECONDS` (default 1 s). A validation
+that starts and ends between two polls is timed as 0.
 
 It fails if any upload's `upload_callback_duration` reaches the service's time limit, 240 s
-(`Packaging:UploadTimeoutSeconds`, set here as `UPLOAD_TIME_LIMIT_MS`): that user would be told to try again. It also
-fails if a result never comes, a file isn't stored (rejected or failed), any request fails, or the service's own two
-endpoints' p95 is over `UPLOAD_P95_MS`.
+(`Packaging:UploadTimeoutSeconds`, set here as `UPLOAD_TIME_LIMIT_MS`): that user would be told to try again. It
+fails if any `upload_validation_duration` reaches `UPLOAD_VALIDATION_LIMIT_MS`, 60 s: the service sets no limit of its
+own, so this is a working figure until business stakeholders agree one. It also fails if a result never comes, a file
+isn't `Valid`, any request fails, or the service's own two endpoints' p95 is over `UPLOAD_P95_MS`.
+
+After an upload that gets no result, the user waits 5 s before the next, so a run against a broken uploader doesn't
+fill the service's database with submissions.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -236,6 +249,7 @@ endpoints' p95 is over `UPLOAD_P95_MS`.
 | `UPLOAD_STAGGER_SECONDS` | `3` | Seconds between one user's first upload and the next user's |
 | `UPLOAD_POLL_SECONDS` | `1` | How often each user asks for the result |
 | `UPLOAD_TIME_LIMIT_MS` | `240000` | The service's time limit for the uploader's report |
+| `UPLOAD_VALIDATION_LIMIT_MS` | `60000` | The longest the service may take to validate a file, from the uploader's callback |
 | `UPLOAD_SEND_TIMEOUT` | `10m` | The file post's timeout |
 | `UPLOAD_S3_BUCKET` | None. **Required** | The frontend's bucket, its `CDP_UPLOADER_S3_BUCKET` in cdp-app-config. In `perf-test`, `perf-test-waste-submit-packaging-files-05244` |
 | `UPLOAD_S3_PATH` | `performance-tests/upload-timing` | The folder in the bucket the uploader puts the test's files in, apart from anyone else's. See [Clearing the test's files](#clearing-the-tests-files) |
@@ -244,8 +258,8 @@ endpoints' p95 is over `UPLOAD_P95_MS`.
 | `CALLBACK_BASE_URL` | `SERVICE_URL` | The service's address as the uploader calls it back |
 
 **It writes to the environment.** Every upload puts a real file in the frontend's bucket and adds a packaging
-submission, for a random organisation that no user belongs to. It needs the service at 0.19.0 or later, for
-`file-sent`, and the suite's client needs the `write` scope.
+submission, for a random organisation that no user belongs to. It needs the service at 0.27.0 or later, the
+first to validate files, and the suite's client needs the `write` scope.
 
 In CDP, set `UPLOAD_S3_BUCKET` and any other of these in
 `services/waste-submit-performance-tests/perf-test/waste-submit-performance-tests.env` in cdp-app-config, then run the

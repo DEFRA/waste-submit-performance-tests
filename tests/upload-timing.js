@@ -1,6 +1,6 @@
 // Upload timing: UPLOAD_USERS producers each upload packaging files through the real CDP uploader,
 // as the frontend would, one after another for UPLOAD_DURATION, and the test times how long each upload waits for its
-// result: from the file being sent until the uploader's callback has reached the service.
+// result: from the file being sent, through the uploader's callback, until the service has validated the file.
 //
 // Each user has one file size, from UPLOAD_FILE_MIX: by default 20% 5 MB, 20% 1 MB, 30% 500 KB and 30% 100 KB. Every
 // time is also reported by size.
@@ -10,8 +10,9 @@
 // ends no new upload starts, and those in progress are seen through to their result.
 //
 // The service gives the uploader a time limit to report (240 s in perf-test, Packaging:UploadTimeoutSeconds),
-// counted from file-sent. A result that comes later is ignored and the user is told to try again, so every
-// upload's wait must be under it.
+// counted from file-sent. A report that comes later is ignored and the user is told to try again, so every
+// upload's callback must come within it. Validating the file comes after that and has no time limit in the service, so
+// it has a limit of its own here (UPLOAD_VALIDATION_LIMIT_MS).
 //
 // Each upload, as the frontend makes it:
 //   1. start-file-upload   the service starts the upload and gives the callback path
@@ -19,7 +20,10 @@
 //   3. upload-and-scan     the file is posted, as the user's browser does
 //   4. file-sent           as the frontend does when the uploader sends the browser back. Starts the time limit
 //   5. file-sent again, and the uploader's status, every UPLOAD_POLL_SECONDS, as the checking page does, until
-//      the service has the result
+//      the service has validated the file: its status is no longer Uploading or Validating
+//
+// Every file is valid, so every upload must end Valid. Any other result fails the run: a file that is turned away early
+// would make the times look better than they are.
 //
 // It writes to the environment: every upload puts a real file in the frontend's S3 bucket and adds a packaging
 // submission, for a random organisation that no user belongs to. It is not part of the regular run: run it with
@@ -107,6 +111,14 @@ const pollSeconds = Number(__ENV.UPLOAD_POLL_SECONDS || 1)
 const timeLimitMs = Number(__ENV.UPLOAD_TIME_LIMIT_MS || 240000)
 // How long to keep asking after the time limit, so a late result is still seen, and timed.
 const waitMs = timeLimitMs + 60000
+// The longest validating a file may take, from the uploader's callback. A working figure until it is agreed: the
+// service sets no limit.
+const validationLimitMs = Number(__ENV.UPLOAD_VALIDATION_LIMIT_MS || 60000)
+// As waitMs: a late result is still seen, and timed.
+const validationWaitMs = validationLimitMs + 60000
+// How long a user waits after an upload that failed before starting another. Without it, a user whose uploads fail at
+// once starts hundreds a second, and each adds a packaging submission to the environment's database.
+const failurePauseSeconds = 5
 // Sending a large file over a slow link takes longer than an API call.
 const sendTimeout = __ENV.UPLOAD_SEND_TIMEOUT || '10m'
 
@@ -120,19 +132,21 @@ const MAX_FILE_SIZE = 268435456
 
 export const options = {
   // Each user uploads again as soon as their last result comes (see the stagger in the default function). When
-  // the duration ends, an upload in progress has the time to send its file and wait out the time limit.
+  // the duration ends, an upload in progress has the time to send its file and wait out both limits.
   scenarios: {
     uploadTiming: {
       executor: 'constant-vus',
       vus: users,
       duration,
-      gracefulStop: `${Math.ceil((waitMs + 600000) / 1000)}s`
+      gracefulStop: `${Math.ceil((waitMs + validationWaitMs + 600000) / 1000)}s`
     }
   },
   thresholds: {
     ...failureThresholds(),
-    // The measure that matters: every upload's result reached the service within the time limit.
+    // The measures that matter: the uploader reported every upload within the service's time limit, and the service
+    // then validated every file within the test's.
     upload_callback_duration: [`max<${timeLimitMs}`],
+    upload_validation_duration: [`max<${validationLimitMs}`],
     upload_without_result: ['count==0'],
     checks: ['rate==1'],
     http_req_failed: ['rate==0'],
@@ -145,10 +159,9 @@ export const options = {
     // Every time by file size, reported, not limited.
     ...Object.fromEntries(
       fileSizes.flatMap((size) =>
-        ['upload_send_duration', 'upload_callback_duration', 'upload_total_duration'].map((metric) => [
-          `${metric}{size:${size.label}}`,
-          ['max>=0']
-        ])
+        ['upload_send_duration', 'upload_callback_duration', 'upload_validation_duration', 'upload_total_duration'].map(
+          (metric) => [`${metric}{size:${size.label}}`, ['max>=0']]
+        )
       )
     )
   },
@@ -160,17 +173,20 @@ export const options = {
 const sendDuration = new Trend('upload_send_duration', true)
 const scanDuration = new Trend('upload_scan_duration', true)
 const callbackDuration = new Trend('upload_callback_duration', true)
+const validationDuration = new Trend('upload_validation_duration', true)
 const totalDuration = new Trend('upload_total_duration', true)
 const outcomes = new Counter('upload_outcome')
 const withoutResult = new Counter('upload_without_result')
 
-// This user's file, built once, in its own size. Valid rows repeated to that size: what's in it doesn't change the
-// scan's time, which depends on size. __VU is 0 while k6 reads the options and runs setup(), which need no file.
+// This user's file, built once, in its own size: valid rows repeated to that size, under the 15 columns the service
+// requires, in its order (PackagingDataFile.Columns in waste-submit-reg-packaging-api). Without them the file is turned
+// away at its header (code 80) and its rows are never read. __VU is 0 while k6 reads the options and runs setup(),
+// which need no file.
 const HEADER =
   'organisation_id,subsidiary_id,organisation_size,submission_period,packaging_activity,packaging_type,' +
   'packaging_class,packaging_material,packaging_material_subtype,from_country,to_country,' +
-  'packaging_material_weight,packaging_material_units\r\n'
-const ROW = '100001,,L,2026-H1,SO,HH,P1,PL,,,,1000,\r\n'
+  'packaging_material_weight,packaging_material_units,transitional_packaging_units,ram_rag_rating\r\n'
+const ROW = '100001,,L,2026-H1,SO,HH,P1,PL,,,,1000,,,\r\n'
 const fileSize = __VU > 0 ? userFileSizes[(__VU - 1) % users] : null
 const file = fileSize ? HEADER + ROW.repeat(Math.ceil((fileSize.bytes - HEADER.length) / ROW.length)) : ''
 const fileName = fileSize ? `upload-timing-${fileSize.label.toLowerCase()}.csv` : ''
@@ -185,7 +201,8 @@ export function setup() {
   console.log(
     `upload timing: ${users} users ${staggerSeconds} s apart, new uploads for ${duration}, ` +
       `file sizes by user ${userFileSizes.map((size) => size.label).join(', ')}, ` +
-      `stored in s3://${__ENV.UPLOAD_S3_BUCKET}/${S3_PATH}/, poll every ${pollSeconds} s, time limit ${timeLimitMs / 1000} s, uploader ${uploaderUrl()}, ` +
+      `stored in s3://${__ENV.UPLOAD_S3_BUCKET}/${S3_PATH}/, poll every ${pollSeconds} s, ` +
+      `time limit ${timeLimitMs / 1000} s, validation limit ${validationLimitMs / 1000} s, uploader ${uploaderUrl()}, ` +
       `files posted to ${uploadBaseUrl()}`
   )
   return { submissionPeriodId: packagingSubmissionPeriods()[0].id }
@@ -198,7 +215,8 @@ const uploaderParams = (endpoint, name, extra = {}) => ({
   ...extra
 })
 
-// The upload's file status in the service, from a file-sent answer. Uploading until the uploader's result arrives.
+// The upload's file status in the service, from a file-sent answer. Uploading until the uploader's report arrives,
+// then Validating until the service has checked its rows.
 function fileStatus(res) {
   try {
     return res.json('cycle.latestFile.status')
@@ -213,6 +231,13 @@ export default function (data) {
     sleep((exec.vu.idInTest - 1) * staggerSeconds)
   }
 
+  if (!uploadAFile(data)) {
+    sleep(failurePauseSeconds)
+  }
+}
+
+// One upload, seen through to its result. False if it never got one.
+function uploadAFile(data) {
   const organisationId = randomUuid()
   const headers = producerHeaders(organisationId)
 
@@ -222,7 +247,7 @@ export default function (data) {
     params('start-file-upload', headers)
   )
   if (!checkFileUploadStarted(start, 'start-file-upload')) {
-    return
+    return false
   }
   const { packagingSubmissionId, fileId, callbackPath } = start.json()
 
@@ -242,7 +267,7 @@ export default function (data) {
   )
   // The uploader answers 201 Created.
   if (!checkStatus(initiate, 'uploader-initiate', 201)) {
-    return
+    return false
   }
   const { uploadId, uploadUrl } = initiate.json()
   // In CDP uploadUrl is a path on the frontend's host; run locally it is a full URL. Either way, the path is posted
@@ -261,7 +286,7 @@ export default function (data) {
     }
   )
   if (!checkStatus(send, 'upload-and-scan', 302, `${uploadBaseUrl()}/upload-and-scan/${uploadId}`)) {
-    return
+    return false
   }
   const sentMs = Date.now()
   sendDuration.add(sentMs - sentAt, sizeTag)
@@ -271,23 +296,33 @@ export default function (data) {
   const statusUrl = `${uploaderUrl()}/status/${uploadId}`
 
   let scannedMs = null
+  let callbackMs = null
   let resultMs = null
   let status = null
   let rejectionCode = null
   let polls = 0
-  while (Date.now() - sentMs < waitMs) {
+  while (Date.now() < (callbackMs === null ? sentMs + waitMs : callbackMs + validationWaitMs)) {
     const answer = http.post(endpoints.fileSent(packagingSubmissionId), fileSentBody, fileSentParams)
     polls += 1
     if (!checkStatus(answer, 'file-sent')) {
       break
     }
     status = fileStatus(answer)
-    if (status && status !== 'Uploading') {
+    // The service gave up waiting for the uploader's report: there is no callback or result to time.
+    if (status === 'Failed') {
+      break
+    }
+    // Any other status than Uploading shows the uploader has called back.
+    if (status && status !== 'Uploading' && callbackMs === null) {
+      callbackMs = Date.now()
+    }
+    if (status && status !== 'Uploading' && status !== 'Validating') {
+      // A quick validation can start and end between two polls: then it is timed as 0.
       resultMs = Date.now()
       rejectionCode = answer.json('cycle.latestFile.rejectionCode')
       break
     }
-    if (scannedMs === null) {
+    if (scannedMs === null && callbackMs === null) {
       const uploader = http.get(statusUrl, uploaderParams('uploader-status', '/status/{uploadId}'))
       recordFailure(uploader, 'uploader-status')
       if (uploader.status === 200 && uploader.json('uploadStatus') === 'ready') {
@@ -297,19 +332,23 @@ export default function (data) {
     sleep(pollSeconds)
   }
 
+  if (callbackMs !== null) {
+    // The uploader can call back between two polls of its status: then the scan ended no later than the callback.
+    scanDuration.add((scannedMs ?? callbackMs) - sentMs, sizeTag)
+    callbackDuration.add(callbackMs - sentMs, sizeTag)
+  }
   if (resultMs === null) {
     withoutResult.add(1, sizeTag)
   } else {
-    // The uploader can call back between two polls of its status: then the scan ended no later than the result.
-    scanDuration.add((scannedMs ?? resultMs) - sentMs, sizeTag)
-    callbackDuration.add(resultMs - sentMs, sizeTag)
+    validationDuration.add(resultMs - callbackMs, sizeTag)
     totalDuration.add(resultMs - sentAt, sizeTag)
   }
   outcomes.add(1, { status: status || 'none', ...sizeTag })
 
   check(status, {
-    'upload: the result reached the service': () => resultMs !== null,
-    'upload: the file was stored, not rejected or failed': (s) => ['Validating', 'Valid', 'Invalid'].includes(s)
+    "upload: the uploader's report reached the service": () => callbackMs !== null,
+    'upload: the service finished validating the file': () => resultMs !== null,
+    'upload: the file is valid': (s) => s === 'Valid'
   })
 
   // One line per upload, as evidence. No callback path or token.
@@ -323,12 +362,15 @@ export default function (data) {
       size: fileSize.label,
       bytes: file.length,
       sendMs: sentMs - sentAt,
-      scanMs: resultMs === null ? null : (scannedMs ?? resultMs) - sentMs,
-      callbackMs: resultMs === null ? null : resultMs - sentMs,
+      scanMs: callbackMs === null ? null : (scannedMs ?? callbackMs) - sentMs,
+      callbackMs: callbackMs === null ? null : callbackMs - sentMs,
+      validationMs: resultMs === null ? null : resultMs - callbackMs,
       polls,
       sentAt: new Date(sentAt).toISOString()
     })}`
   )
+
+  return resultMs !== null
 }
 
 export const handleSummary = buildHandleSummary('upload-timing')

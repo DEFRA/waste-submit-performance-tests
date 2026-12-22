@@ -40,7 +40,7 @@ jobs:
               waste-submit-performance-tests inspect "/opt/perftest/$script" > /dev/null
           done
 
-      # Every test against the latest released image of the service, with a short
+      # The regular run against the latest released image of the service, with a short
       # response-time run. This proves the scripts work, not the service's real
       # performance: that is measured in CDP perf-test. The step fails if k6 fails or
       # if the service, or anything else the suite needs, doesn't start.
@@ -49,16 +49,35 @@ jobs:
           DURATION: 30s
         run: ./run-local.sh
 
-      - name: Show the service's logs
-        if: failure()
-        run: docker compose logs --no-color liquibase service
-
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: perf-test-results
           path: results/
+
+      # upload-timing isn't in the regular run, so without this a change to the files the service
+      # accepts breaks it unseen. A few small files, through the real uploader's image. Each run
+      # replaces results/, so this one's are uploaded on their own.
+      - name: Run upload-timing in Docker Compose
+        env:
+          PROFILE: upload-timing
+          UPLOAD_USERS: 4
+          UPLOAD_FILE_MIX: 1MB:50,100KB:50
+          UPLOAD_DURATION: 20s
+          UPLOAD_STAGGER_SECONDS: 1
+        run: ./run-local.sh
+
+      - name: Upload upload-timing results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upload-timing-results
+          path: results/
+
+      - name: Show the services' logs
+        if: failure()
+        run: docker compose logs --no-color liquibase service cdp-uploader
 
       - name: Stop Docker Compose
         if: always()
