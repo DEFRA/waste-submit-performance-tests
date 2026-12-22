@@ -1,6 +1,7 @@
 # Runs the suite locally against a released image of waste-submit-reg-packaging-api,
-# with Postgres for the service, waste-submit-stubs standing in for epr-common-data-api
-# and Floci standing in for the results bucket. Start it with ./run-local.sh, which
+# with Postgres for the service, waste-submit-stubs standing in for epr-common-data-api,
+# the CDP uploader for upload-timing, and Floci standing in for AWS: the results bucket, the
+# packaging files' bucket and what the uploader needs. Start it with ./run-local.sh, which
 # sets SERVICE_GIT_HASH (see liquibase) and fails if any service doesn't start.
 services:
   development:
@@ -13,6 +14,8 @@ services:
       waste-submit-stubs:
         condition: service_healthy
       floci:
+        condition: service_healthy
+      cdp-uploader:
         condition: service_healthy
     env_file:
       - 'compose/aws.env'
@@ -29,13 +32,22 @@ services:
       API_CLIENT_SECRET: performance-tests-pwd
       PROFILE: ${PROFILE:-all}
       DURATION: ${DURATION:-5m}
+      # For upload-timing. Empty means the script's own default.
+      UPLOADER_URL: http://cdp-uploader:7337
+      UPLOAD_BASE_URL: http://cdp-uploader:7337
+      UPLOAD_S3_BUCKET: waste-submit-packaging-files
+      UPLOAD_USERS: ${UPLOAD_USERS:-}
+      UPLOAD_FILE_MIX: ${UPLOAD_FILE_MIX:-}
+      UPLOAD_DURATION: ${UPLOAD_DURATION:-}
+      UPLOAD_STAGGER_SECONDS: ${UPLOAD_STAGGER_SECONDS:-}
+      UPLOAD_VALIDATION_LIMIT_MS: ${UPLOAD_VALIDATION_LIMIT_MS:-}
       S3_ENDPOINT: http://floci:4566
       RESULTS_OUTPUT_S3_PATH: s3://test-results
     networks:
       - performance-tests
 
-  # Emulates S3 for the results bucket (https://floci.io). It runs compose/floci on start-up, which
-  # makes the bucket. Its health check is in the image.
+  # Emulates AWS (https://floci.io). It runs compose/floci on start-up, which makes the buckets, and
+  # the queues and table the CDP uploader needs. Its health check is in the image.
   floci:
     image: floci/floci:latest-compat
     env_file:
@@ -44,6 +56,48 @@ services:
       FLOCI_DEFAULT_REGION: eu-west-2
     volumes:
       - ./compose/floci:/etc/floci/init/start.d:ro
+    networks:
+      - performance-tests
+
+  # The CDP uploader (https://github.com/DEFRA/cdp-uploader), which upload-timing sends files through.
+  # It takes the file, scans it with its mock scanner, puts it in the packaging files' bucket and
+  # calls the service back.
+  cdp-uploader:
+    image: defradigital/cdp-uploader:${CDP_UPLOADER_VERSION:-latest}
+    depends_on:
+      floci:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    env_file:
+      - 'compose/aws.env'
+    environment:
+      PORT: 7337
+      NODE_ENV: development
+      REDIS_HOST: redis
+      USE_SINGLE_INSTANCE_CACHE: 'true'
+      CONSUMER_BUCKETS: waste-submit-packaging-files
+      MOCK_VIRUS_SCAN_ENABLED: 'true'
+      # Seconds the mock scan takes.
+      MOCK_VIRUS_RESULT_DELAY: 3
+      S3_ENDPOINT: http://floci:4566
+      SQS_ENDPOINT: http://floci:4566
+      DYNAMODB_ENDPOINT: http://floci:4566
+      # The uploader names its queues by name alone; Floci needs their full URLs.
+      SQS_SCAN_RESULTS: http://floci:4566/000000000000/cdp-clamav-results
+      SQS_SCAN_RESULTS_CALLBACK: http://floci:4566/000000000000/cdp-uploader-scan-results-callback.fifo
+      SQS_DOWNLOAD_REQUESTS: http://floci:4566/000000000000/cdp-uploader-download-requests
+      SQS_MOCK_CLAMAV: http://floci:4566/000000000000/mock-clamav
+    healthcheck:
+      test: ['CMD', 'curl', '-fs', 'http://localhost:7337/health']
+      interval: 3s
+      start_period: 10s
+      retries: 10
+    networks:
+      - performance-tests
+
+  redis:
+    image: redis:7.2.3-alpine3.18
     networks:
       - performance-tests
 
@@ -122,6 +176,8 @@ services:
       # For starting a packaging file upload.
       Acl__Clients__PerformanceTests__Scopes__1: write
       CommonDataApi__BaseUrl: http://waste-submit-stubs:8085/epr-common-data-api
+      # Where the service reads an uploaded file from, to validate it.
+      Packaging__S3ServiceUrl: http://floci:4566
       Postgres__Host: postgres
       Postgres__UseIamAuthentication: false
       Postgres__SslMode: Disable
